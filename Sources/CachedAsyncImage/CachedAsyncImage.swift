@@ -29,7 +29,7 @@ private actor MemoryUsageTracker {
 // MARK: - ImageCacheManager
 
 /// A singleton responsible for caching images both in-memory and on disk.
-private final class ImageCacheManager {
+final class ImageCacheManager {
     static let shared = ImageCacheManager()
 
     private let memoryCache = NSCache<NSURL, CacheImageWrapper>() // In-memory cache
@@ -94,7 +94,7 @@ private final class ImageCacheManager {
         }
 
         // If not in memory, try loading from disk
-        let fileURL = diskCacheURL.appendingPathComponent(fileName(for: url))
+        let fileURL = diskCacheURL.appendingPathComponent(Self.fileName(for: url))
 
         do {
             let data = try Data(contentsOf: fileURL)
@@ -146,7 +146,7 @@ private final class ImageCacheManager {
 
         memoryCache.setObject(wrapper, forKey: key, cost: cost)
 
-        let fileURL = diskCacheURL.appendingPathComponent(fileName(for: url))
+        let fileURL = diskCacheURL.appendingPathComponent(Self.fileName(for: url))
 
         if let data = imageData {
             do {
@@ -170,7 +170,7 @@ private final class ImageCacheManager {
     }
 
     /// Creates a sanitized file name for a given URL to use in disk caching.
-    private func fileName(for url: URL) -> String {
+    static func fileName(for url: URL) -> String {
         let fileName = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
             ?? UUID().uuidString
 
@@ -211,14 +211,24 @@ private final class ImageCacheManager {
 // MARK: - ImageLoader
 
 /// Responsible for downloading and publishing images, with deduplication and caching support.
-private final class ImageLoader: ObservableObject {
+final class ImageLoader: ObservableObject {
     @Published var image: UIImage?
     @Published var didFail = false // Tracks download failure state
 
+    /// Minimum time after a failed download before the next request for the same URL retries it.
+    static let retryInterval: TimeInterval = 10
+
     private static var loaders: [URL: ImageLoader] = [:] // Ensures one loader per URL
 
+    private let url: URL
+    private var failedAt: Date? // Set only for failed downloads, which may be retried
+
     private init(url: URL) {
-        guard isValidURLUsingDetector(url.absoluteString) else {
+        self.url = url
+
+        guard Self.isValidURL(url.absoluteString) else {
+            didFail = true // Invalid URLs are never retried
+
             return
         }
 
@@ -234,6 +244,8 @@ private final class ImageLoader: ObservableObject {
     /// Shared instance per URL to avoid redundant fetches and publishers
     static func shared(for url: URL) -> ImageLoader {
         if let existing = loaders[url] {
+            existing.retryIfNeeded()
+
             return existing
         } else {
             let new = ImageLoader(url: url)
@@ -244,6 +256,18 @@ private final class ImageLoader: ObservableObject {
         }
     }
 
+    /// Restarts a failed download once `retryInterval` has passed since the failure.
+    private func retryIfNeeded() {
+        guard didFail, let failedAt, Date().timeIntervalSince(failedAt) >= Self.retryInterval else {
+            return
+        }
+
+        didFail = false
+        self.failedAt = nil
+
+        load(url: url)
+    }
+
     /// Downloads image from the network and caches it
     private func load(url: URL) {
         Task { @MainActor in
@@ -251,7 +275,7 @@ private final class ImageLoader: ObservableObject {
                 let (data, _) = try await URLSession.shared.data(from: url)
 
                 guard let uiImage = UIImage(data: data) else {
-                    didFail = true // Set failure flag if request fails
+                    markFailed() // Image data is corrupted
 
                     return
                 }
@@ -260,12 +284,17 @@ private final class ImageLoader: ObservableObject {
 
                 self.image = uiImage
             } catch {
-                didFail = true // Set failure flag if image data is corrupted
+                markFailed() // Request failed
             }
         }
     }
 
-    private func isValidURLUsingDetector(_ urlString: String) -> Bool {
+    private func markFailed() {
+        failedAt = Date()
+        didFail = true
+    }
+
+    static func isValidURL(_ urlString: String) -> Bool {
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
             return false
         }
@@ -288,10 +317,10 @@ public struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     private let placeholder: Placeholder
 
     /// - Parameters:
-    ///   - url: The image URL to load. If nil, placeholder will be shown.
+    ///   - url: The image URL to load. A failed download is retried when the view is created again
+    ///     after `ImageLoader.retryInterval`.
     ///   - content: A closure to render the loaded image.
-    ///   - placeholder: A view shown while the image is loading.
-    ///   - failure: A view shown if the image fails to load.
+    ///   - placeholder: A view shown (redacted) while the image is loading, and as-is if it fails to load.
     public init(
         url: URL,
         @ViewBuilder content: @escaping (Image) -> Content,
