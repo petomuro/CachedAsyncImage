@@ -17,13 +17,13 @@ It is designed to work seamlessly with [CustomImage](https://github.com/petomuro
 
 1. **File → Add Package Dependencies…**
 2. Enter `https://github.com/petomuro/CachedAsyncImage`
-3. Choose **Up to Next Major Version** from `1.0.1`
+3. Choose **Up to Next Major Version** from `1.0.2`
 
 ### Package.swift
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/petomuro/CachedAsyncImage", from: "1.0.1")
+    .package(url: "https://github.com/petomuro/CachedAsyncImage", from: "1.0.2")
 ],
 targets: [
     .target(
